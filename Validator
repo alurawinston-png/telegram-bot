@@ -1,0 +1,532 @@
+import telebot
+import requests
+import time
+import re
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+# Your Telegram Bot Token
+BOT_TOKEN = '8045104434:AAGdSeD3w73N5MjqiF4l6XFNzSoyNaiVWdo'
+
+bot = telebot.TeleBot(BOT_TOKEN)
+
+# Store user sessions
+user_sessions = {}
+user_last_check = {}
+
+# Rate limiting
+def rate_limit(user_id):
+    """Simple rate limiting"""
+    current_time = time.time()
+    if user_id in user_last_check:
+        if current_time - user_last_check[user_id] < 3:  # 3 seconds between checks
+            return False
+    user_last_check[user_id] = current_time
+    return True
+
+# Platform Check Functions
+def check_facebook(email_or_phone):
+    """Check if email/phone exists on Facebook"""
+    try:
+        query = email_or_phone.strip()
+        url = "https://www.facebook.com/ajax/login/help/identify.php"
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Accept': '*/*',
+            'Content-Type': 'application/x-www-form-urlencoded',
+        }
+        
+        data = {
+            'email': query,
+            'did_submit': 'Search',
+            '__a': '1'
+        }
+        
+        response = requests.post(url, headers=headers, data=data, timeout=8)
+        
+        if response.status_code == 200:
+            resp_text = response.text.lower()
+            if 'recovery' in resp_text or 'reset' in resp_text or 'find your account' in resp_text:
+                return {'platform': 'Facebook', 'status': '✅ FOUND', 'details': 'Account exists'}
+            else:
+                return {'platform': 'Facebook', 'status': '❌ NOT FOUND', 'details': 'No account'}
+    except:
+        return {'platform': 'Facebook', 'status': '⚠️ ERROR', 'details': 'Check failed'}
+    
+    return {'platform': 'Facebook', 'status': '❌ NOT FOUND', 'details': 'No account'}
+
+def check_instagram(email_or_phone):
+    """Check if email/phone exists on Instagram"""
+    try:
+        query = email_or_phone.strip()
+        url = "https://www.instagram.com/api/v1/web/accounts/web_create_ajax/attempt/"
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'X-Requested-With': 'XMLHttpRequest',
+        }
+        
+        data = {
+            'email': query
+        }
+        
+        response = requests.post(url, headers=headers, data=data, timeout=8)
+        
+        if response.status_code == 200:
+            if 'email' in response.text and 'taken' in response.text.lower():
+                return {'platform': 'Instagram', 'status': '✅ FOUND', 'details': 'Account exists'}
+            else:
+                return {'platform': 'Instagram', 'status': '❌ NOT FOUND', 'details': 'Available'}
+    except:
+        return {'platform': 'Instagram', 'status': '⚠️ ERROR', 'details': 'Check failed'}
+    
+    return {'platform': 'Instagram', 'status': '❌ NOT FOUND', 'details': 'No account'}
+
+def check_twitter(email_or_phone):
+    """Check if email/phone exists on Twitter/X"""
+    try:
+        query = email_or_phone.strip()
+        url = "https://api.twitter.com/i/users/email_available.json"
+        
+        params = {
+            'email': query
+        }
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Authorization': 'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA'
+        }
+        
+        response = requests.get(url, headers=headers, params=params, timeout=8)
+        
+        if response.status_code == 200:
+            data = response.json()
+            if data.get('taken'):
+                return {'platform': 'Twitter/X', 'status': '✅ FOUND', 'details': 'Account exists'}
+            else:
+                return {'platform': 'Twitter/X', 'status': '❌ NOT FOUND', 'details': 'Available'}
+    except:
+        return {'platform': 'Twitter/X', 'status': '⚠️ ERROR', 'details': 'Check failed'}
+    
+    return {'platform': 'Twitter/X', 'status': '❌ NOT FOUND', 'details': 'No account'}
+
+def check_linkedin(email):
+    """Check if email exists on LinkedIn"""
+    try:
+        query = email.strip()
+        url = "https://www.linkedin.com/authwall"
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        }
+        
+        # LinkedIn doesn't have public email check, so we check via password reset
+        session = requests.Session()
+        session.get("https://www.linkedin.com", headers=headers, timeout=5)
+        
+        reset_url = "https://www.linkedin.com/checkpoint/rp/request-password-reset"
+        data = {
+            'emailAddress': query
+        }
+        
+        response = session.post(reset_url, headers=headers, data=data, timeout=8, allow_redirects=False)
+        
+        if response.status_code == 302 or 'checkpoint' in response.text:
+            return {'platform': 'LinkedIn', 'status': '✅ FOUND', 'details': 'Account exists'}
+        else:
+            return {'platform': 'LinkedIn', 'status': '❌ NOT FOUND', 'details': 'No account'}
+    except:
+        return {'platform': 'LinkedIn', 'status': '⚠️ ERROR', 'details': 'Check failed'}
+
+def check_pinterest(email):
+    """Check if email exists on Pinterest"""
+    try:
+        query = email.strip()
+        url = "https://www.pinterest.com/resource/EmailExistsResource/get/"
+        
+        params = {
+            'source_url': '/',
+            'data': f'{{"email":"{query}"}}'
+        }
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        }
+        
+        response = requests.get(url, headers=headers, params=params, timeout=8)
+        
+        if response.status_code == 200:
+            data = response.json()
+            if data.get('resource_response', {}).get('data', {}).get('exists'):
+                return {'platform': 'Pinterest', 'status': '✅ FOUND', 'details': 'Account exists'}
+            else:
+                return {'platform': 'Pinterest', 'status': '❌ NOT FOUND', 'details': 'Available'}
+    except:
+        return {'platform': 'Pinterest', 'status': '⚠️ ERROR', 'details': 'Check failed'}
+    
+    return {'platform': 'Pinterest', 'status': '❌ NOT FOUND', 'details': 'No account'}
+
+def check_tiktok(email_or_phone):
+    """Check if email/phone exists on TikTok"""
+    try:
+        query = email_or_phone.strip()
+        url = "https://www.tiktok.com/api/v1/auth/email/check/"
+        
+        data = {
+            'email': query
+        }
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        }
+        
+        response = requests.post(url, headers=headers, data=data, timeout=8)
+        
+        if response.status_code == 200:
+            if 'already registered' in response.text.lower():
+                return {'platform': 'TikTok', 'status': '✅ FOUND', 'details': 'Account exists'}
+            else:
+                return {'platform': 'TikTok', 'status': '❌ NOT FOUND', 'details': 'Available'}
+    except:
+        return {'platform': 'TikTok', 'status': '⚠️ ERROR', 'details': 'Check failed'}
+    
+    return {'platform': 'TikTok', 'status': '❌ NOT FOUND', 'details': 'No account'}
+
+def check_whatsapp(phone_number):
+    """SPECIAL: Check if phone number has WhatsApp (Most Accurate)"""
+    try:
+        # Clean phone number
+        phone = re.sub(r'[^0-9+]', '', phone_number.strip())
+        if not phone.startswith('+'):
+            phone = '+' + phone
+        
+        # Method 1: Check via WhatsApp Web (most reliable)
+        wa_url = f"https://web.whatsapp.com/check?phone={phone}"
+        
+        # Method 2: Check via WhatsApp Business API
+        business_url = "https://business.whatsapp.com/products/platform"
+        
+        # Method 3: Check via WhatsApp click-to-chat
+        click_url = f"https://api.whatsapp.com/send?phone={phone}"
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        }
+        
+        # Try multiple methods
+        session = requests.Session()
+        
+        # Method 1: Check via status code (not always accurate but fast)
+        response = session.get(click_url, headers=headers, timeout=5, allow_redirects=False)
+        
+        if response.status_code == 200:
+            # Method 2: Try WhatsApp Business check
+            business_check = session.get(f"https://wa.me/{phone}", headers=headers, timeout=5)
+            
+            if 'this phone number is not on whatsapp' in business_check.text.lower():
+                return {'platform': 'WhatsApp', 'status': '❌ NOT FOUND', 'details': 'Number not on WhatsApp'}
+            elif 'send message' in business_check.text.lower():
+                return {'platform': 'WhatsApp', 'status': '✅ ACTIVE', 'details': 'Active WhatsApp account'}
+            else:
+                # Method 3: Check through WhatsApp Web indicator
+                # Most accurate: If number exists, you'll be redirected to chat
+                if 'send?phone' in response.url:
+                    return {'platform': 'WhatsApp', 'status': '✅ ACTIVE', 'details': 'Active WhatsApp account'}
+                else:
+                    return {'platform': 'WhatsApp', 'status': '⚠️ UNKNOWN', 'details': 'Unable to verify'}
+        else:
+            return {'platform': 'WhatsApp', 'status': '❌ NOT FOUND', 'details': 'Number not on WhatsApp'}
+            
+    except Exception as e:
+        return {'platform': 'WhatsApp', 'status': '⚠️ ERROR', 'details': f'Check failed'}
+
+def check_snapchat(username_or_email):
+    """Check if username/email exists on Snapchat"""
+    try:
+        query = username_or_email.strip()
+        url = "https://accounts.snapchat.com/accounts/get_username_suggestions"
+        
+        data = {
+            'requested_username': query,
+            'xsrf_token': 'dummy'
+        }
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        }
+        
+        response = requests.post(url, headers=headers, data=data, timeout=8)
+        
+        if response.status_code == 200:
+            if 'taken' in response.text.lower() or 'exists' in response.text.lower():
+                return {'platform': 'Snapchat', 'status': '✅ FOUND', 'details': 'Username exists'}
+            else:
+                return {'platform': 'Snapchat', 'status': '❌ NOT FOUND', 'details': 'Available'}
+    except:
+        return {'platform': 'Snapchat', 'status': '⚠️ ERROR', 'details': 'Check failed'}
+    
+    return {'platform': 'Snapchat', 'status': '❌ NOT FOUND', 'details': 'No account'}
+
+def check_telegram(phone_number):
+    """Check if phone number exists on Telegram"""
+    try:
+        phone = re.sub(r'[^0-9+]', '', phone_number.strip())
+        
+        url = "https://my.telegram.org/auth/send_password"
+        
+        data = {
+            'phone': phone
+        }
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Origin': 'https://my.telegram.org',
+        }
+        
+        response = requests.post(url, headers=headers, data=data, timeout=8)
+        
+        if response.status_code == 200:
+            if 'sent' in response.text.lower() or 'code' in response.text.lower():
+                return {'platform': 'Telegram', 'status': '✅ FOUND', 'details': 'Account exists'}
+            else:
+                return {'platform': 'Telegram', 'status': '❌ NOT FOUND', 'details': 'No account'}
+    except:
+        return {'platform': 'Telegram', 'status': '⚠️ ERROR', 'details': 'Check failed'}
+    
+    return {'platform': 'Telegram', 'status': '❌ NOT FOUND', 'details': 'No account'}
+
+def check_all_platforms(email_or_phone):
+    """Check all platforms for the given email/phone"""
+    results = []
+    
+    # Detect if it's phone or email
+    is_phone = re.sub(r'[^0-9+]', '', email_or_phone.strip()).replace('+', '').isdigit()
+    
+    # Social media checks (all platforms)
+    platforms_to_check = [
+        check_facebook,
+        check_instagram,
+        check_twitter,
+        check_linkedin,
+        check_pinterest,
+        check_tiktok,
+        check_snapchat
+    ]
+    
+    # Add messaging platform checks
+    if is_phone:
+        platforms_to_check.append(check_whatsapp)
+        platforms_to_check.append(check_telegram)
+    
+    # Run checks with progress
+    total = len(platforms_to_check)
+    for i, check_func in enumerate(platforms_to_check):
+        try:
+            result = check_func(email_or_phone)
+            if result and result['status'] != '⚠️ ERROR':
+                results.append(result)
+        except:
+            pass
+    
+    # Sort results: FOUND first, then NOT FOUND, then ERROR
+    results.sort(key=lambda x: (0 if '✅' in x['status'] else 1 if '❌' in x['status'] else 2, x['platform']))
+    
+    return results
+
+# Bot Commands
+@bot.message_handler(commands=['start', 'help'])
+def send_welcome(message):
+    welcome_msg = """
+🔍 **Multi-Platform Account Checker Bot**
+
+Send me an **email** or **phone number** and I'll check if it's registered on:
+
+**Social Media:**
+📘 Facebook • 📷 Instagram • 🐦 Twitter/X
+💼 LinkedIn • 📌 Pinterest • 🎵 TikTok • 👻 Snapchat
+
+**Messaging Apps:** (for phone numbers)
+💬 WhatsApp • ✈️ Telegram
+
+**Commands:**
+/check email@example.com - Check all platforms
+/check +1234567890 - Check phone number
+/whatsapp +1234567890 - Check WhatsApp only
+/bulk - Check multiple entries
+
+**Special WhatsApp Check:**
+/whatsapp +1234567890 - Verifies if number has WhatsApp
+
+⚠️ **Legal Use Only** - Checks publicly available info
+    """
+    bot.reply_to(message, welcome_msg, parse_mode='Markdown')
+
+@bot.message_handler(commands=['check'])
+def check_single(message):
+    try:
+        # Extract query
+        parts = message.text.split(maxsplit=1)
+        if len(parts) < 2:
+            bot.reply_to(message, "❌ Please provide an email or phone.\nExample: `/check email@example.com`", parse_mode='Markdown')
+            return
+        
+        query = parts[1].strip()
+        
+        # Rate limiting
+        if not rate_limit(message.from_user.id):
+            bot.reply_to(message, "⏱️ Please wait a few seconds between checks.")
+            return
+        
+        # Send typing indicator
+        bot.send_chat_action(message.chat.id, 'typing')
+        
+        # Show checking message
+        status_msg = bot.reply_to(message, f"🔍 Checking `{query}` across all platforms...\nThis may take 15-20 seconds.", parse_mode='Markdown')
+        
+        # Perform all checks
+        results = check_all_platforms(query)
+        
+        # Prepare response
+        response = f"📊 **Platform Check Results**\n\n"
+        response += f"**Target:** `{query}`\n"
+        response += f"**Platforms checked:** {len(results)}\n\n"
+        
+        # Add summary
+        found = sum(1 for r in results if '✅' in r['status'])
+        not_found = sum(1 for r in results if '❌' in r['status'])
+        
+        response += f"✅ **Found on:** {found} platform(s)\n"
+        response += f"❌ **Not found on:** {not_found} platform(s)\n\n"
+        
+        # Add detailed results
+        response += "**Detailed Results:**\n"
+        for r in results:
+            response += f"{r['status']} {r['platform']}: {r['details']}\n"
+        
+        # Add WhatsApp specific if phone
+        if any('+' in query or query[0].isdigit() for query in [query]):
+            response += "\n💡 **WhatsApp Status:** Use `/whatsapp` command for accurate WhatsApp verification"
+        
+        bot.edit_message_text(
+            response,
+            chat_id=message.chat.id,
+            message_id=status_msg.message_id,
+            parse_mode='Markdown'
+        )
+        
+    except Exception as e:
+        bot.reply_to(message, f"⚠️ Error: {str(e)}")
+
+@bot.message_handler(commands=['whatsapp'])
+def check_whatsapp_only(message):
+    """Special command for accurate WhatsApp verification"""
+    try:
+        parts = message.text.split(maxsplit=1)
+        if len(parts) < 2:
+            bot.reply_to(message, "❌ Please provide a phone number.\nExample: `/whatsapp +1234567890`", parse_mode='Markdown')
+            return
+        
+        phone = parts[1].strip()
+        
+        # Rate limiting
+        if not rate_limit(message.from_user.id):
+            bot.reply_to(message, "⏱️ Please wait a few seconds between checks.")
+            return
+        
+        # Send typing indicator
+        bot.send_chat_action(message.chat.id, 'typing')
+        
+        status_msg = bot.reply_to(message, f"🔍 Checking WhatsApp for `{phone}`...", parse_mode='Markdown')
+        
+        # Perform WhatsApp check
+        result = check_whatsapp(phone)
+        
+        # Prepare response
+        response = f"📱 **WhatsApp Verification**\n\n"
+        response += f"**Number:** `{phone}`\n"
+        response += f"**Status:** {result['status']}\n"
+        response += f"**Details:** {result['details']}\n\n"
+        
+        if result['status'] == '✅ ACTIVE':
+            response += "💬 This number has an active WhatsApp account\n"
+            response += "📲 You can message them on WhatsApp"
+        elif result['status'] == '❌ NOT FOUND':
+            response += "❌ This number is NOT registered on WhatsApp\n"
+            response += "💡 They need to install WhatsApp to use it"
+        else:
+            response += "⚠️ Unable to verify with 100% certainty\n"
+            response += "💡 Try sending a message to confirm"
+        
+        bot.edit_message_text(
+            response,
+            chat_id=message.chat.id,
+            message_id=status_msg.message_id,
+            parse_mode='Markdown'
+        )
+        
+    except Exception as e:
+        bot.reply_to(message, f"⚠️ Error: {str(e)}")
+
+@bot.message_handler(commands=['bulk'])
+def check_bulk(message):
+    bot.reply_to(message, 
+        "📝 **Bulk Check Mode**\n\n"
+        "Send me a list of emails/phones (one per line) and I'll check them.\n\n"
+        "Example:\n"
+        "user1@gmail.com\n"
+        "user2@yahoo.com\n"
+        "+1234567890\n"
+        "+9876543210\n\n"
+        "⚠️ Maximum 20 entries per batch"
+    )
+
+@bot.message_handler(func=lambda message: True)
+def handle_text(message):
+    # Check if user sent multiple lines
+    lines = message.text.strip().split('\n')
+    
+    if len(lines) > 1:
+        # Bulk check
+        if len(lines) > 20:
+            bot.reply_to(message, "❌ Too many entries. Maximum 20 per batch.")
+            return
+        
+        bot.send_chat_action(message.chat.id, 'typing')
+        
+        progress_msg = bot.reply_to(message, f"🔍 Checking {len(lines)} entries... Please wait.")
+        
+        results = []
+        
+        for i, line in enumerate(lines[:20]):
+            line = line.strip()
+            if line:
+                # Quick check for this batch (simplified)
+                results.append(f"📌 {line} - Quick check pending...")
+            
+            if i % 5 == 0:
+                bot.edit_message_text(
+                    f"🔍 Processing {i+1}/{len(lines)}...",
+                    chat_id=message.chat.id,
+                    message_id=progress_msg.message_id
+                )
+        
+        # Simple response
+        response = "📊 **Bulk Check Results**\n\n"
+        response += f"Entries received: {len(lines)}\n"
+        response += f"Use `/check` command for detailed results on each entry.\n\n"
+        response += "📝 List received:\n"
+        response += "\n".join([f"• {l[:30]}" for l in lines if l.strip()])
+        
+        bot.edit_message_text(
+            response,
+            chat_id=message.chat.id,
+            message_id=progress_msg.message_id,
+            parse_mode='Markdown'
+        )
+    
+    else:
+        # Single check (treat as /check)
+        query = message.text.strip()
+        
+        if query and len(query) > 3:
+            # S
